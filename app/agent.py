@@ -21,7 +21,7 @@ from pathlib import Path
 from contextlib import nullcontext
 from time import perf_counter
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, DeferredToolRequests
 from pydantic_ai.exceptions import ModelHTTPError
 from fastmcp import Client
 from pydantic_ai.mcp import MCPToolset, StdioTransport
@@ -78,10 +78,18 @@ FULL_CONTEXT_PROMPT = "<資料>\n{materials}\n</資料>\n\n質問: {question}"
 
 
 # モデルは実行時に渡す（テストではAPIを呼ばない TestModel に差し替えるため）
+<<<<<<< HEAD
 agent = Agent(instructions=INSTRUCTIONS)
 agent.tool_plain(tools.search_materials)
 
 # TODO(第3回 演習): tools.py に make_quiz を作り、ここで登録しよう
+=======
+agent = Agent(instructions=INSTRUCTIONS, output_type=[str, DeferredToolRequests])
+agent.tool_plain(tools.search_glossary)
+agent.tool_plain(tools.get_lecture_summary)
+agent.tool_plain(tools.make_quiz)
+agent.tool_plain(tools.save_learning_log, requires_approval=True)
+>>>>>>> 391f3265896ca6a496b7320045daa64f91f25be4
 
 # 第5回: 使う MCP サーバーの設定ファイル。Claude Desktop や Cursor と同じ "mcpServers" 形式
 MCP_CONFIG = Path(__file__).resolve().parent / "mcp_servers.json"
@@ -112,7 +120,11 @@ def load_mcp_servers(config_path: Path = MCP_CONFIG) -> list[MCPToolset]:
 
 def build_mcp_agent(config_path: Path = MCP_CONFIG) -> Agent:
     """第5回: 関数を直接登録する代わりに、MCP サーバーが公開するツールを使うエージェント。INSTRUCTIONS は同じ。"""
-    return Agent(instructions=INSTRUCTIONS, toolsets=load_mcp_servers(config_path))
+    return Agent(
+        instructions=INSTRUCTIONS,
+        output_type=[str, DeferredToolRequests],
+        toolsets=load_mcp_servers(config_path),
+    )
 
 
 def build_model() -> GoogleModel:
@@ -173,6 +185,16 @@ def print_trace(result, elapsed_seconds: float | None = None) -> None:
     print(f"[cost] 生成APIの推定コスト: {cost}（埋め込み・索引構築分は含まない）")
 
 
+def _request_tool_approvals(requests: DeferredToolRequests) -> dict[str, bool]:
+    approvals = {}
+    for call in requests.approvals:
+        print(f"\n承認が必要なツール: {call.tool_name}")
+        print(f"引数: {call.args}")
+        answer = input("この操作を許可しますか？ [y/N]: ").strip().lower()
+        approvals[call.tool_call_id] = answer in {"y", "yes", "はい"}
+    return approvals
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="学習支援エージェントに質問する")
     parser.add_argument("question", nargs="?")
@@ -202,6 +224,7 @@ def main() -> None:
         if not args.question:
             parser.error("質問を指定してください")
 
+<<<<<<< HEAD
         print(f"[model] {MODEL}")
         if args.mcp:
             print("[tools] MCP サーバー（app/mcp_servers.json）")
@@ -222,6 +245,30 @@ def main() -> None:
         print(result.output)
         if args.trace:
             print_trace(result, elapsed_seconds)
+=======
+    print(f"[model] {MODEL}")
+    if args.mcp:
+        print("[tools] MCP サーバー（app/mcp_servers.json）")
+    try:
+        model = build_model()
+        result = target.run_sync(args.question, model=model)
+        while isinstance(result.output, DeferredToolRequests):
+            requests = result.output
+            result = target.run_sync(
+                None,
+                model=model,
+                message_history=result.all_messages(),
+                deferred_tool_results=requests.build_results(
+                    approvals=_request_tool_approvals(requests)
+                ),
+            )
+    except ModelHTTPError as e:
+        print(api_error_message(e.status_code, str(e.body)[:200]))
+        raise SystemExit(1)
+    print(result.output)
+    if args.trace:
+        print_trace(result)
+>>>>>>> 391f3265896ca6a496b7320045daa64f91f25be4
 
 
 if __name__ == "__main__":

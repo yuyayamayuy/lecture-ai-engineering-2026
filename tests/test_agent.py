@@ -44,5 +44,66 @@ def test_material_result_reaches_the_model(monkeypatch):
     with agent.override(model=model):
         result = agent.run_sync("RAGとは？")
     returns = _parts(result, ToolReturnPart)
+<<<<<<< HEAD
     assert returns and returns[0].tool_name == "search_materials"
     assert json.loads(returns[0].content)["results"] == [hit]
+=======
+    assert returns and returns[0].tool_name == "search_glossary"
+
+
+def test_learning_log_tool_waits_for_approval(tmp_path, monkeypatch):
+    from app import tools
+
+    monkeypatch.setattr(tools, "LEARNING_LOG_PATH", tmp_path / "learning_log.md")
+    model = TestModel(call_tools=["save_learning_log"])
+    with agent.override(model=model):
+        result = agent.run_sync("今日の学習を記録して")
+
+    assert isinstance(result.output, DeferredToolRequests)
+    assert [call.tool_name for call in result.output.approvals] == ["save_learning_log"]
+    assert not tools.LEARNING_LOG_PATH.exists()
+
+
+def test_approved_learning_log_tool_saves_and_resumes(tmp_path, monkeypatch):
+    from app import tools
+
+    log_path = tmp_path / "learning_log.md"
+    monkeypatch.setattr(tools, "LEARNING_LOG_PATH", log_path)
+    model = TestModel(call_tools=["save_learning_log"])
+    with agent.override(model=model):
+        pending = agent.run_sync("今日の学習を記録して")
+        assert isinstance(pending.output, DeferredToolRequests)
+        call = pending.output.approvals[0]
+        result = agent.run_sync(
+            None,
+            message_history=pending.all_messages(),
+            deferred_tool_results=pending.output.build_results(
+                approvals={call.tool_call_id: True}
+            ),
+        )
+
+    assert log_path.exists()
+    assert isinstance(result.output, str)
+
+
+def test_denied_learning_log_tool_does_not_save(tmp_path, monkeypatch):
+    from app import tools
+
+    log_path = tmp_path / "learning_log.md"
+    monkeypatch.setattr(tools, "LEARNING_LOG_PATH", log_path)
+    model = TestModel(call_tools=["save_learning_log"])
+    with agent.override(model=model):
+        pending = agent.run_sync("今日の学習を記録して")
+        assert isinstance(pending.output, DeferredToolRequests)
+        call = pending.output.approvals[0]
+        result = agent.run_sync(
+            None,
+            message_history=pending.all_messages(),
+            deferred_tool_results=pending.output.build_results(
+                approvals={call.tool_call_id: False}
+            ),
+        )
+
+    assert not log_path.exists()
+    assert isinstance(result.output, str)
+>>>>>>> 391f3265896ca6a496b7320045daa64f91f25be4
