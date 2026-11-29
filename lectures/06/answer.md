@@ -38,3 +38,24 @@
   ```
   - 「第2回では何を学びますか？」 という質問に対して、8個あるツールの中からglossary_get_lecture_summaryが呼ばれて回答されたことを確認できた。
 - 気づき・疑問：
+
+### 実装
+- 取り組んだレベル：実装
+- やったこと：make_quizツールを追加して公開
+- 結果：
+  make_quizについて、tool callとtool returnの2回呼ばれていることが見て取れる。
+  ```
+  @yuyayamayuy ➜ /workspaces/lecture-ai-engineering-2026 (lec06) $ uv run python -m app.mcp_agent --trace \
+  "第99回のクイズを作って"
+  [server] glossary: コマンドで起動（uv run python -m app.mcp_server）
+  [server] fetch: コマンドで起動（uvx mcp-server-fetch==2026.11.11 --no-readability-js）
+  [server] aws: URL に接続（https://knowledge-mcp.global.api.aws）
+  [model] gemini-3.5-flash-lite
+  [tools] MCP サーバー（app/mcp_servers.json）
+  第99回の講義や用語は用語集に登録されていません。講座の他の回（例えば第1回〜第N回など）のクイズをご希望でしたら、お気軽にお申し付けください！
+
+  --- trace ---
+  [tool call]   glossary_make_quiz({'lecture': 99})
+  [tool return] glossary_make_quiz -> 第99回の用語は用語集にありません。…
+  [usage] 入力 5,647 tokens / 出力 64 tokens / モデル応答 2 回
+  ```
