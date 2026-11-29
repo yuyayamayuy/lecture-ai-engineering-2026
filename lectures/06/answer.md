@@ -11,10 +11,30 @@
 - 気づき・疑問：
 
 ## 宿題
-
-<!-- 基礎・実装・発展のどれか1つに取り組めば完了です。 -->
-
-- 取り組んだレベル：基礎 / 実装 / 発展
-- やったこと：
+### 基礎
+- 取り組んだレベル：基礎
+- やったこと：get_lecture_summaryツールを追加して公開
 - 結果：
+  - glossary_get_lecture_summaryが追加されたことを確認できた
+  ```
+  @yuyayamayuy ➜ /workspaces/lecture-ai-engineering-2026 (lec06) $ uv run python -m app.mcp_agent --list-tools
+  [server] glossary: コマンドで起動（uv run python -m app.mcp_server）
+  [server] fetch: コマンドで起動（uvx mcp-server-fetch==2026.11.11 --no-readability-js）
+  [server] aws: URL に接続（https://knowledge-mcp.global.api.aws）
+  モデルに見えているツール: 8 個
+
+  [glossary_search_glossary]
+  講座の用語集から用語を検索し、定義と、どの回で扱うかを返す。
+
+  AIエンジニアリングの用語や、この講座（AIE2026）に固有の言葉について
+  答える前に使うこと。query には調べたい用語を1つだけ入れる（例: "LoRA"）。
+  引数: {"query": {"title": "Query", "type": "string"}}
+
+  [glossary_get_lecture_summary]
+  指定した回（1始まりの整数）の講義の要点を返す。
+
+  「第3回では何を学ぶ？」のように、回の内容や関係を聞かれたときに使う。
+  引数: {"lecture": {"title": "Lecture", "type": "integer"}}
+  ```
+  - 「第2回では何を学びますか？」 という質問に対して、8個あるツールの中からglossary_get_lecture_summaryが呼ばれて回答されたことを確認できた。
 - 気づき・疑問：
