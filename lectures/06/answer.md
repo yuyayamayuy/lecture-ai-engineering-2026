@@ -59,3 +59,45 @@
   [tool return] glossary_make_quiz -> 第99回の用語は用語集にありません。…
   [usage] 入力 5,647 tokens / 出力 64 tokens / モデル応答 2 回
   ```
+
+### 発展
+- 取り組んだレベル：発展
+- やったこと：Claude CodeでのMCPサーバーの設定方法の調査
+- 調査結果：
+  - 設定を書く場所：
+    - チームで共有する場合は、プロジェクトのルートに .mcp.json を作り、mcpServers の下にサーバー設定を書く。設定ファイルを Git に含めれば、他のメンバーにも共有できる。
+    - claude mcp add コマンドでも登録できる。local と user は ~/.claude.json に保存される（それぞれプロジェクト単位・全プロジェクト共通の設定）。project はプロジェクトルートの .mcp.json に保存される。
+  - コマンドで起動する書き方：ローカルで起動する stdio サーバーは、command と args を指定する。CLI では -- の後ろがサーバーを起動するコマンドになる。
+    ```bash
+    claude mcp add my-server -- npx -y <MCP_SERVER_PACKAGE>
+    ```
+    .mcp.json に直接書く場合：
+    ```json
+    {
+      "mcpServers": {
+        "my-server": {
+          "type": "stdio",
+          "command": "npx",
+          "args": ["-y", "<MCP_SERVER_PACKAGE>"]
+        }
+      }
+    }
+    ```
+  - URLで接続する書き方：リモートの HTTP サーバーは、CLI で --transport http と URL を指定する。JSON では type を http、接続先を url に書く（url だけで type を省略しない）。
+    ```bash
+    claude mcp add --transport http my-server https://example.com/mcp
+    ```
+    .mcp.json に直接書く場合：
+    ```json
+    {
+      "mcpServers": {
+        "my-server": {
+          "type": "http",
+          "url": "https://example.com/mcp"
+        }
+      }
+    }
+    ```
+  - 有効になる範囲：local は自分だけが追加したプロジェクト内で利用、project はそのプロジェクトを使うメンバーと共有、user は自分の全プロジェクトで利用できる。CLI の既定は local。たとえば claude mcp add --scope project ...、claude mcp add --scope user ... のように指定する。.mcp.json のサーバーは初回に承認が必要。
+  - 参考1：[MCP を使用して Claude Code をツールに接続する](https://code.claude.com/docs/ja/mcp)
+  - 参考2：[MCPサーバーに接続する](https://code.claude.com/docs/ja/mcp-quickstart)
