@@ -2,89 +2,29 @@
 import json
 import os
 import boto3
-import re  # 正規表現モジュールをインポート
+import re
 from datetime import datetime, timedelta, timezone
 from botocore.config import Config
 from botocore.exceptions import ClientError
+import urllib.error
+import urllib.parse
+import urllib.request
 
-
-# Lambda コンテキストからリージョンを抽出する関数
-def extract_region_from_arn(arn):
-    # ARN 形式: arn:aws:lambda:region:account-id:function:function-name
-    match = re.search('arn:aws:lambda:([^:]+):', arn)
-    if match:
-        return match.group(1)
-    return "us-east-1"  # デフォルト値
-
-# グローバル変数としてクライアントを初期化（初期値）
+LLM_PROVIDER = os.environ.get("LLM_PROVIDER", "gemini")
+MODEL_ID = os.environ.get("MODEL_ID", "gemini-3.5-flash-lite")
+GEMINI_API_KEY_SECRET_ARN = os.environ.get("GEMINI_API_KEY_SECRET_ARN", "")
+OPENAI_API_KEY_SECRET_ARN = os.environ.get("OPENAI_API_KEY_SECRET_ARN", "")
+gemini_api_key = None
+openai_api_key = None
 bedrock_client = None
 bedrock_region = None
 
-# モデルID
-MODEL_ID = os.environ.get("MODEL_ID", "us.amazon.nova-lite-v1:0")
-
-# ------------------------------------------------------------
-# 共有の Bedrock への切り替え
-# 第 7 回の授業のための一時的な仕組み。最終課題などでは利用不可。
-# 共有のロールは宿題提出期限のあとに消える。
-#
-# 自分のアカウントで Bedrock がまだ使えない（アカウントの確認中、または 1 日の
-# トークン数の枠が 0）ときだけ、運営のアカウントにある共有のロールを引き受けて、
-# そちらの Bedrock を呼ぶ。使えるのは Amazon Nova のモデルだけ。
-# ------------------------------------------------------------
 SHARED_BEDROCK_ROLE_ARN = os.environ.get("SHARED_BEDROCK_ROLE_ARN", "")
-use_shared_bedrock = False   # 一度切り替えたら、この Lambda が動いている間は共有のほうを使う
+use_shared_bedrock = False
 shared_bedrock_client = None
 shared_bedrock_expiration = None
 
-
-def cannot_use_own_bedrock(error):
-    # 自分のアカウントの Bedrock が使えないことを表すエラーかどうか
-    if not isinstance(error, ClientError):
-        return False
-    code = error.response.get("Error", {}).get("Code", "")
-    message = error.response.get("Error", {}).get("Message", "")
-    return ((code == "AccessDeniedException" and "being verified" in message)
-            or (code == "ThrottlingException" and "tokens per day" in message))
-
-
-def get_shared_bedrock_client():
-    # 共有のロールを引き受け、その一時的な認証情報で Bedrock のクライアントを作る。
-    # 認証情報は 1 時間で切れるので、残りが 5 分を切ったら作り直す
-    global shared_bedrock_client, shared_bedrock_expiration
-    now = datetime.now(timezone.utc)
-    if shared_bedrock_client is None or shared_bedrock_expiration - now < timedelta(minutes=5):
-        sts = boto3.client('sts', region_name=bedrock_region)
-        credentials = sts.assume_role(
-            RoleArn=SHARED_BEDROCK_ROLE_ARN,
-            RoleSessionName="simplechat-shared-bedrock"
-        )["Credentials"]
-        shared_bedrock_client = boto3.client(
-            'bedrock-runtime',
-            region_name=bedrock_region,
-            aws_access_key_id=credentials["AccessKeyId"],
-            aws_secret_access_key=credentials["SecretAccessKey"],
-            aws_session_token=credentials["SessionToken"]
-        )
-        shared_bedrock_expiration = credentials["Expiration"]
-    return shared_bedrock_client
-
-
-def invoke_bedrock(**kwargs):
-    # まず自分のアカウントの Bedrock を呼び、使えないときだけ共有のほうに切り替える
-    global use_shared_bedrock
-    if not use_shared_bedrock:
-        try:
-            return bedrock_client.invoke_model(**kwargs)
-        except ClientError as error:
-            if not SHARED_BEDROCK_ROLE_ARN or not cannot_use_own_bedrock(error):
-                raise
-            print("This account cannot use Bedrock yet:", error.response["Error"]["Code"])
-            print("Switching to the shared Bedrock role (temporary, for lecture 7):", SHARED_BEDROCK_ROLE_ARN)
-            use_shared_bedrock = True
-    return get_shared_bedrock_client().invoke_model(**kwargs)
-
-# 1 回のリクエストで受け付ける量の上限（Bedrock の料金が増えすぎないようにする）
+# 1 回のリクエストで受け付ける量の上限
 MAX_MESSAGE_CHARS = 4000     # 1 つのメッセージの文字数
 MAX_HISTORY_MESSAGES = 20    # モデルに送る会話の履歴の数（古いものから捨てる）
 
@@ -102,12 +42,272 @@ class BadRequest(Exception):
     pass
 
 
+def extract_region_from_arn(arn):
+    match = re.search(r"arn:aws:lambda:([^:]+):", arn)
+    if match:
+        return match.group(1)
+    return "us-east-1"
+
+
+def cannot_use_own_bedrock(error):
+    if not isinstance(error, ClientError):
+        return False
+    code = error.response.get("Error", {}).get("Code", "")
+    message = error.response.get("Error", {}).get("Message", "")
+    return ((code == "AccessDeniedException" and "being verified" in message)
+            or (code == "ThrottlingException" and "tokens per day" in message))
+
+
+def get_shared_bedrock_client():
+    global shared_bedrock_client, shared_bedrock_expiration
+    now = datetime.now(timezone.utc)
+    if shared_bedrock_client is None or shared_bedrock_expiration - now < timedelta(minutes=5):
+        credentials = boto3.client("sts", region_name=bedrock_region).assume_role(
+            RoleArn=SHARED_BEDROCK_ROLE_ARN,
+            RoleSessionName="simplechat-shared-bedrock",
+        )["Credentials"]
+        shared_bedrock_client = boto3.client(
+            "bedrock-runtime",
+            region_name=bedrock_region,
+            aws_access_key_id=credentials["AccessKeyId"],
+            aws_secret_access_key=credentials["SecretAccessKey"],
+            aws_session_token=credentials["SessionToken"],
+        )
+        shared_bedrock_expiration = credentials["Expiration"]
+    return shared_bedrock_client
+
+
+def invoke_bedrock(**kwargs):
+    global use_shared_bedrock
+    if not use_shared_bedrock:
+        try:
+            return bedrock_client.invoke_model(**kwargs)
+        except ClientError as error:
+            if not SHARED_BEDROCK_ROLE_ARN or not cannot_use_own_bedrock(error):
+                raise
+            print("This account cannot use Bedrock yet:", error.response["Error"]["Code"])
+            print("Switching to the shared Bedrock role:", SHARED_BEDROCK_ROLE_ARN)
+            use_shared_bedrock = True
+    return get_shared_bedrock_client().invoke_model(**kwargs)
+
+
 def make_response(status_code, body):
     return {
         "statusCode": status_code,
         "headers": RESPONSE_HEADERS,
         "body": json.dumps(body)
     }
+
+
+def parse_api_key_secret(secret_string, name):
+    """SecretString がプレーンテキストでも {"key": "sk-..."} 形式の JSON でもキーを取り出す"""
+    if not isinstance(secret_string, str) or not secret_string.strip():
+        raise RuntimeError(f"{name} API key secret is empty")
+    value = secret_string.strip()
+    if value.startswith("{"):
+        try:
+            data = json.loads(value)
+        except json.JSONDecodeError:
+            return value
+        if isinstance(data, dict):
+            strings = [v.strip() for v in data.values() if isinstance(v, str) and v.strip()]
+            if len(strings) == 1:
+                return strings[0]
+            raise RuntimeError(f"{name} API key secret is JSON with {len(strings)} string values; expected 1")
+    return value
+
+
+def get_gemini_api_key():
+    global gemini_api_key
+    if gemini_api_key is None:
+        if not GEMINI_API_KEY_SECRET_ARN:
+            raise RuntimeError("GEMINI_API_KEY_SECRET_ARN is not configured")
+        secret = boto3.client("secretsmanager").get_secret_value(
+            SecretId=GEMINI_API_KEY_SECRET_ARN
+        )
+        gemini_api_key = parse_api_key_secret(secret.get("SecretString"), "Gemini")
+        if not isinstance(gemini_api_key, str) or not gemini_api_key:
+            raise RuntimeError("Gemini API key secret is empty")
+    return gemini_api_key
+
+
+def invoke_gemini(messages):
+    global gemini_api_key
+    contents = [
+        {
+            "role": "model" if msg["role"] == "assistant" else "user",
+            "parts": [{"text": msg["content"]}],
+        }
+        for msg in messages
+    ]
+    request_payload = {
+        "contents": contents,
+        "generationConfig": {
+            "maxOutputTokens": 512,
+            "temperature": 0.7,
+            "topP": 0.9,
+        },
+    }
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(MODEL_ID, safe='')}:generateContent"
+    )
+    response_body = {}
+    for attempt in range(2):
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(request_payload).encode("utf-8"),
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": get_gemini_api_key(),
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=20) as response:
+                response_body = json.loads(response.read())
+            break
+        except urllib.error.HTTPError as error:
+            try:
+                error_body = json.loads(error.read(4096))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                error_body = {}
+            api_error = error_body.get("error") if isinstance(error_body, dict) else None
+            api_status = api_error.get("status") if isinstance(api_error, dict) else None
+            api_message = api_error.get("message") if isinstance(api_error, dict) else None
+            invalid_api_key = (
+                api_status == "API_KEY_INVALID"
+                or (
+                    isinstance(api_message, str)
+                    and "api key not valid" in api_message.lower()
+                )
+            )
+            if attempt == 0 and invalid_api_key:
+                print("Gemini rejected the cached API key; refreshing the secret and retrying once.")
+                gemini_api_key = None
+                continue
+
+            details = []
+            if isinstance(api_error, dict):
+                for key in ("status", "message"):
+                    value = api_error.get(key)
+                    if isinstance(value, str) and value:
+                        details.append(value)
+            diagnostic = " ".join(" ".join(details).split())[:500]
+            suffix = f": {diagnostic}" if diagnostic else ""
+            raise RuntimeError(
+                f"Gemini API returned HTTP {error.code}{suffix}"
+            ) from error
+
+    candidates = response_body.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise RuntimeError("Gemini API returned no candidates")
+    parts = candidates[0].get("content", {}).get("parts", [])
+    text = "".join(
+        part["text"]
+        for part in parts
+        if (isinstance(part, dict)
+            and isinstance(part.get("text"), str)
+            and not part.get("thought"))
+    )
+    if not text:
+        raise RuntimeError("Gemini API returned no response text")
+    return text
+
+
+def get_openai_api_key():
+    global openai_api_key
+    if openai_api_key is None:
+        if not OPENAI_API_KEY_SECRET_ARN:
+            raise RuntimeError("OPENAI_API_KEY_SECRET_ARN is not configured")
+        secret = boto3.client("secretsmanager").get_secret_value(
+            SecretId=OPENAI_API_KEY_SECRET_ARN
+        )
+        openai_api_key = parse_api_key_secret(secret.get("SecretString"), "OpenAI")
+        if not isinstance(openai_api_key, str) or not openai_api_key:
+            raise RuntimeError("OpenAI API key secret is empty")
+    return openai_api_key
+
+
+def invoke_openai(messages):
+    request = urllib.request.Request(
+        "https://api.openai.com/v1/chat/completions",
+        data=json.dumps({
+            "model": MODEL_ID,
+            "messages": messages,
+            "max_completion_tokens": 512,
+            "temperature": 0.7,
+        }).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Authorization": f"Bearer {get_openai_api_key()}",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=20) as response:
+            response_body = json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        try:
+            error_body = json.loads(error.read(4096))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            error_body = {}
+        api_error = error_body.get("error") if isinstance(error_body, dict) else None
+        detail = api_error.get("message") if isinstance(api_error, dict) else None
+        suffix = f": {detail[:500]}" if isinstance(detail, str) and detail else ""
+        raise RuntimeError(f"OpenAI API returned HTTP {error.code}{suffix}") from error
+
+    choices = response_body.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise RuntimeError("OpenAI API returned no choices")
+    message = choices[0].get("message")
+    text = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(text, str) or not text:
+        raise RuntimeError("OpenAI API returned no response text")
+    return text
+
+
+def invoke_bedrock_model(messages, context):
+    global bedrock_client, bedrock_region
+    if bedrock_client is None:
+        bedrock_region = extract_region_from_arn(context.invoked_function_arn)
+        bedrock_client = boto3.client(
+            "bedrock-runtime",
+            region_name=bedrock_region,
+            config=Config(retries={"mode": "standard", "max_attempts": 2}),
+        )
+        print(f"Initialized Bedrock client in region: {bedrock_region}")
+
+    bedrock_messages = [
+        {
+            "role": "assistant" if msg["role"] == "assistant" else "user",
+            "content": [{"text": msg["content"]}],
+        }
+        for msg in messages
+    ]
+    request_payload = {
+        "messages": bedrock_messages,
+        "inferenceConfig": {
+            "maxTokens": 512,
+            "stopSequences": [],
+            "temperature": 0.7,
+            "topP": 0.9,
+        },
+    }
+    response = invoke_bedrock(
+        modelId=MODEL_ID,
+        body=json.dumps(request_payload),
+        contentType="application/json",
+    )
+    response_body = json.loads(response["body"].read())
+    content = (
+        response_body.get("output", {})
+        .get("message", {})
+        .get("content", [])
+    )
+    if not content or not isinstance(content[0].get("text"), str):
+        raise RuntimeError("Bedrock returned no response text")
+    return content[0]["text"]
 
 
 # リクエストボディを確かめ、メッセージと会話履歴を取り出す
@@ -146,79 +346,24 @@ def parse_request(event):
 
 def lambda_handler(event, context):
     try:
-        # コンテキストから実行リージョンを取得し、クライアントを初期化
-        global bedrock_client, bedrock_region
-        if bedrock_client is None:
-            bedrock_region = extract_region_from_arn(context.invoked_function_arn)
-            # 再試行は 1 回まで（共有の Bedrock に切り替えるまでに、長く待たせないため）
-            bedrock_client = boto3.client('bedrock-runtime', region_name=bedrock_region,
-                                          config=Config(retries={"mode": "standard", "max_attempts": 2}))
-            print(f"Initialized Bedrock client in region: {bedrock_region}")
-
         # event には、ログインのトークン（Authorization ヘッダー）やメールアドレスが
         # 含まれるため、ログにはそのまま書かない
 
         # リクエストボディの解析
         message, conversation_history = parse_request(event)
 
-        print("Processing message:", message)
-        print("Using model:", MODEL_ID)
+        print("Using provider and model:", LLM_PROVIDER, MODEL_ID)
 
-        # 会話履歴を使用
         messages = conversation_history.copy()
-
-        # ユーザーメッセージを追加
-        messages.append({
-            "role": "user",
-            "content": message
-        })
-
-        # Nova Liteモデル用のリクエストペイロードを構築
-        # 会話履歴を含める
-        bedrock_messages = []
-        for msg in messages:
-            if msg["role"] == "user":
-                bedrock_messages.append({
-                    "role": "user",
-                    "content": [{"text": msg["content"]}]
-                })
-            elif msg["role"] == "assistant":
-                bedrock_messages.append({
-                    "role": "assistant",
-                    "content": [{"text": msg["content"]}]
-                })
-
-        # invoke_model用のリクエストペイロード
-        request_payload = {
-            "messages": bedrock_messages,
-            "inferenceConfig": {
-                "maxTokens": 512,
-                "stopSequences": [],
-                "temperature": 0.7,
-                "topP": 0.9
-            }
-        }
-
-        # ensure_ascii=False：日本語を \uXXXX ではなく、読める文字のままログに書く
-        print("Calling Bedrock invoke_model API with payload:", json.dumps(request_payload, ensure_ascii=False))
-
-        # invoke_model APIを呼び出し（自分のアカウントで使えないときは、共有の Bedrock を使う）
-        response = invoke_bedrock(
-            modelId=MODEL_ID,
-            body=json.dumps(request_payload),
-            contentType="application/json"
-        )
-
-        # レスポンスを解析
-        response_body = json.loads(response['body'].read())
-        print("Bedrock response:", json.dumps(response_body, default=str, ensure_ascii=False))
-
-        # 応答の検証
-        if not response_body.get('output') or not response_body['output'].get('message') or not response_body['output']['message'].get('content'):
-            raise Exception("No response content from the model")
-
-        # アシスタントの応答を取得
-        assistant_response = response_body['output']['message']['content'][0]['text']
+        messages.append({"role": "user", "content": message})
+        if LLM_PROVIDER == "gemini":
+            assistant_response = invoke_gemini(messages)
+        elif LLM_PROVIDER == "openai":
+            assistant_response = invoke_openai(messages)
+        elif LLM_PROVIDER == "bedrock":
+            assistant_response = invoke_bedrock_model(messages, context)
+        else:
+            raise RuntimeError(f"Unsupported LLM_PROVIDER: {LLM_PROVIDER}")
 
         # アシスタントの応答を会話履歴に追加
         messages.append({
@@ -241,7 +386,7 @@ def lambda_handler(event, context):
         })
 
     except Exception as error:
-        # 詳しい内容はログにだけ書く（ロールの ARN などを画面に返さない）
+        # 詳しい内容はログにだけ書く
         print("Error:", str(error))
         return make_response(500, {
             "success": False,

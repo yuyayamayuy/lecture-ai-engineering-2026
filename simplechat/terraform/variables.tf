@@ -46,16 +46,38 @@ variable "project_name" {
   }
 }
 
-variable "model_id" {
-  description = "Lambda から呼び出す Bedrock のモデル ID（推論プロファイル ID）"
+variable "gemini_api_key_secret_name" {
+  description = "Gemini API キーを保存した Secrets Manager の名前。空の場合は project_name/gemini-api-key"
   type        = string
-  default     = "us.amazon.nova-lite-v1:0"
+  default     = ""
 }
 
-# 第 7 回の授業のための一時的な仕組み。最終課題などでは利用不可。
-# 共有のロールは宿題提出期限のあとに消える。
+variable "openai_api_key_secret_name" {
+  description = "OpenAI API キーを保存した Secrets Manager の名前。空の場合は project_name/openai-api-key"
+  type        = string
+  default     = ""
+}
+
+variable "model_id" {
+  description = "選択したプロバイダーから呼び出すモデル名またはモデル ID"
+  type        = string
+  default     = "gemini-3.5-flash-lite"
+}
+
+variable "llm_provider" {
+  description = "Lambda が使用する LLM プロバイダー（gemini、openai、または bedrock）"
+  type        = string
+  default     = "gemini"
+
+  validation {
+    condition     = contains(["gemini", "openai", "bedrock"], var.llm_provider)
+    error_message = "llm_provider は gemini、openai、または bedrock を指定してください。"
+  }
+}
+
+# 第 7 回の授業のための一時的な仕組み。Bedrock を選んだ場合のみ使用。
 variable "shared_bedrock_role_arn" {
-  description = "このアカウントで Bedrock がまだ使えないときに Lambda が使う、共有の Bedrock のロール（空にすると使わない）"
+  description = "Bedrock が利用できないときに切り替える共有ロール（空にすると無効）"
   type        = string
   default     = "arn:aws:iam::801829805030:role/simplechat-shared-bedrock"
 }

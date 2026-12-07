@@ -17,6 +17,21 @@ allowed_emails = ["you@example.com"]
 # リソース名の接頭辞（同じアカウントに複数デプロイする場合は変える）
 project_name = "simplechat"
 
-# 呼び出す Bedrock のモデル
-model_id = "us.amazon.nova-lite-v1:0"
-# model_id = "us.amazon.nova-micro-v1:0"
+# 使用するプロバイダー: "gemini"、"openai"、または "bedrock"
+llm_provider = "gemini"
+
+# Gemini API キーの Secrets Manager 名（省略時: simplechat/gemini-api-key）
+# 削除保留中などで別名を使う場合は、作成したシークレット名を指定する
+# gemini_api_key_secret_name = "simplechat/gemini-api-key-v2"
+
+# OpenAI API キーの Secrets Manager 名（省略時: simplechat/openai-api-key）
+# openai_api_key_secret_name = "simplechat/openai-api-key"
+
+# 選択したプロバイダーのモデル名またはモデル ID
+model_id = "gemini-3.5-flash-lite"
+# OpenAI に切り替える場合の例:
+# llm_provider = "openai"
+# model_id     = "gpt-4o-mini"
+# Bedrock に切り替える場合の例:
+# llm_provider = "bedrock"
+# model_id     = "us.amazon.nova-lite-v1:0"

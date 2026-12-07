@@ -1,6 +1,6 @@
-# simplechat：Bedrock を使うチャットアプリ（第7回）
+# simplechat：Gemini API / OpenAI API / Bedrock を切り替えて使うチャットアプリ（第7回）
 
-Amazon Bedrock の LLM と会話するチャットアプリです。Amazon Cognito でログインした利用者だけが使えます。
+Gemini API、OpenAI API、または Amazon Bedrock の LLM と会話するチャットアプリです。既定では Gemini API を使います。Amazon Cognito でログインした利用者だけが使えます。
 AWS のリソースは、Terraform でコードとして管理します。
 
 **演習と宿題の手順は [lectures/07/problem.md](../lectures/07/problem.md) を見てください。** このファイルは、アプリの構成・コマンドの一覧・詳しいトラブルシューティングをまとめたものです。
@@ -16,7 +16,7 @@ AWS のリソースは、Terraform でコードとして管理します。
 | 利用者の認証 | Amazon Cognito | `terraform/cognito.tf` |
 | API の入口 | Amazon API Gateway（REST） | `terraform/api_gateway.tf` |
 | アプリの処理 | AWS Lambda（Python） | `terraform/lambda.tf`、`lambda/index.py` |
-| 回答の生成 | Amazon Bedrock | `terraform/lambda.tf`（呼び出す権限とモデル ID） |
+| 回答の生成 | Gemini API、OpenAI API、または Amazon Bedrock | `lambda/index.py`、`terraform/lambda.tf` |
 | ログ | Amazon CloudWatch Logs | `terraform/lambda.tf` |
 
 リクエストの流れは次のとおりです。
@@ -24,9 +24,53 @@ AWS のリソースは、Terraform でコードとして管理します。
 1. ブラウザが CloudFront から画面（`index.html`・JS・`config.js`）を受け取る
 2. 画面で Cognito にログインし、トークンを受け取る。ログインできるのは、`terraform.tfvars` の `allowed_emails` のアドレスだけ（Terraform がユーザーを作り、招待メールで仮パスワードを送る。画面からのサインアップはできない）
 3. 画面がトークンを付けて API Gateway の `POST /chat` を呼ぶ。API Gateway がトークンを確かめる
-4. Lambda（`lambda/index.py`）が Bedrock のモデルを呼び出し、回答を返す
+4. Lambda（`lambda/index.py`）が`llm_provider`で選択された Gemini API、OpenAI API、または Bedrock を呼び出し、回答を返す
 
 `config.js` には、API の URL と Cognito の ID が入ります。Terraform がデプロイのときに作って S3 に置きます。
+
+`llm_provider = "gemini"` のときだけGemini APIキーが必要です。Terraform state に含めないよう、AWS Secrets Manager に別途保存します。Geminiを初めて使う場合は、`GEMINI_API_KEY` 環境変数を設定してから実行してください。`--region` は `terraform.tfvars` の `aws_region` と合わせます。シークレット名の既定値は `${project_name}/gemini-api-key` です。別の名前を使うときは、`gemini_api_key_secret_name` に同じ名前を指定します。
+
+```bash
+aws secretsmanager create-secret \
+  --region us-east-1 \
+  --name simplechat/gemini-api-key \
+  --secret-string "$GEMINI_API_KEY"
+```
+
+既定名が削除保留中で使えない場合は、たとえば `terraform.tfvars` に次を追加し、同じ名前でシークレットを作成します。
+
+```hcl
+gemini_api_key_secret_name = "simplechat/gemini-api-key-v2"
+```
+
+```bash
+aws secretsmanager create-secret \
+  --region us-east-1 \
+  --name simplechat/gemini-api-key-v2 \
+  --secret-string "$GEMINI_API_KEY"
+```
+
+シークレット作成後に `terraform plan` と `terraform apply` を実行し、Lambda の参照先と読み取り権限を更新してください。
+
+OpenAI API を使うには、OpenAI API キーを環境変数に設定し、Secrets Manager に保存します。
+
+```bash
+aws secretsmanager create-secret \
+  --region us-east-1 \
+  --name simplechat/openai-api-key \
+  --secret-string "$OPENAI_API_KEY"
+```
+
+`terraform.tfvars` のプロバイダーとモデルを設定します。キーのシークレット名を変えた場合は `openai_api_key_secret_name` も指定してください。
+
+```hcl
+llm_provider = "openai"
+model_id     = "gpt-4o-mini"
+# openai_api_key_secret_name = "simplechat/openai-api-key"
+```
+
+OpenAI API を選ぶと質問は OpenAI に送信され、利用料金が発生する場合があります。個人情報や秘密情報を入力しないでください。
+Gemini API を選ぶと質問は Google に送信されます。個人情報や秘密情報を入力しないでください。
 
 ## ファイルの構成
 
@@ -35,7 +79,7 @@ simplechat/
 ├── architecture.png        # 構成図
 ├── frontend/               # 画面（React・Amplify UI。Vite でビルド）。package-lock.json で依存パッケージの版を固定
 ├── lambda/
-│   └── index.py            # API の処理（Bedrock を呼び出す）
+  │   └── index.py            # API の処理（Gemini API、OpenAI API、または Bedrock を呼び出す）
 ├── scripts/
 │   ├── setup-state-bucket.sh   # state 用の S3 バケットを作り、terraform/backend.hcl を作る
 │   └── delete-state-bucket.sh  # state 用の S3 バケットを削除する
@@ -63,8 +107,11 @@ simplechat/
 | `allowed_account_ids` | なし（制限しない） | 適用を許す AWS アカウント ID。自分のアカウント ID を書くと、別のアカウントでの実行を止められる |
 | `allowed_emails` | なし（必須） | ログインできるユーザーのメールアドレス。ここにないアドレスでは、サインアップもログインもできない。例のまま（`@example.com`）だとエラーになる |
 | `project_name` | `simplechat` | リソース名の先頭に付ける名前。同じアカウントに 2 つ目を作るときは変える |
-| `model_id` | `us.amazon.nova-lite-v1:0` | Lambda から呼び出す Bedrock のモデル |
-| `shared_bedrock_role_arn` | 運営の共有ロール | 自分のアカウントで Bedrock がまだ使えないときに使う、共有の Bedrock のロール。第 7 回の授業のための一時的な仕組みで、最終課題などでは利用不可。共有のロールは宿題提出期限のあとに消える（[problem.md の「共有の Bedrock について」](../lectures/07/problem.md#共有の-bedrock-について)） |
+| `llm_provider` | `gemini` | 使用するプロバイダー（`gemini`、`openai`、または `bedrock`） |
+| `gemini_api_key_secret_name` | 空（`<project_name>/gemini-api-key`） | Gemini API キーを保存した Secrets Manager の名前。別名を使う場合に指定 |
+| `openai_api_key_secret_name` | 空（`<project_name>/openai-api-key`） | OpenAI API キーを保存した Secrets Manager の名前。別名を使う場合に指定 |
+| `model_id` | `gemini-3.5-flash-lite` | 選択したプロバイダーのモデル名／モデル ID。OpenAI の例は `gpt-4o-mini`、Bedrock の例は `us.amazon.nova-lite-v1:0` |
+| `shared_bedrock_role_arn` | 運営の共有ロール | Bedrock が利用できない場合の一時的な共有ロール。Bedrock を選んだ場合のみ使用 |
 | `lambda_timeout_seconds` | `30` | Lambda のタイムアウト（秒） |
 | `log_retention_days` | `7` | Lambda のログの保存日数 |
 
@@ -95,9 +142,18 @@ terraform output
 # 片付け
 terraform plan -destroy
 terraform destroy
+aws secretsmanager delete-secret --region us-east-1 \
+  --secret-id simplechat/gemini-api-key \
+  --force-delete-without-recovery
+# OpenAI を使った場合はこちらも削除
+aws secretsmanager delete-secret --region us-east-1 \
+  --secret-id simplechat/openai-api-key \
+  --force-delete-without-recovery
 cd ../..
 ./simplechat/scripts/delete-state-bucket.sh
 ```
+
+Secrets Manager のシークレットは Terraform 管理外のため、`terraform destroy` では削除されません。`aws_region` と `project_name` を変更している場合は、削除コマンドも同じ値に合わせてください。
 
 ## Terraform の state について
 
@@ -116,7 +172,7 @@ cd ../..
 | URL が開かない | `terraform output cloudfront_url` と照合する |
 | 401 / 403 | ログインしているか、Cognito のトークンが送られているか |
 | 400 | 送ったリクエストの形（`message` は 4000 文字まで。応答の `error` に理由が出る） |
-| 500 | Lambda のログの `Error:` の行（Bedrock の権限・モデル ID・リクエストの形式）。画面には詳しい理由を返さない |
+| 500 | Lambda のログの `Error:` の行（Gemini選択時はSecrets Managerの権限・APIキー・モデル名を確認。Gemini API が返したエラー理由も記録される。Bedrock選択時はIAM権限、共通でモデル名やリクエスト形式）。画面には詳しい理由を返さない |
 | timeout | Lambda のタイムアウト、接続先の応答時間 |
 
 ### Lambda のログを見る
